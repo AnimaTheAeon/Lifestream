@@ -841,7 +841,7 @@ impl eframe::App for App {
                 crate::tray::hide_window(ctx);
             }
         }
-        self.snap = self.core.snapshot();
+        self.snap = self.core.list_snapshot();
         if self.dirty_since.is_none() && self.snap_settings_differ() {
             self.settings = crate::settings::Settings::load();
         }

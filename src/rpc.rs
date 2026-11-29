@@ -281,6 +281,8 @@ fn torrent_json(i: usize, t: &TorrentView) -> Value {
         // no limit. Without this they never saw anything as finished.
         "seedRatioLimit": if t.seed_goal_met { if t.ratio.is_finite() { t.ratio.max(0.0) } else { 0.0 } } else { 0.0 },
         "seedRatioMode": if t.seed_goal_met { 1 } else { 2 },
+        // Removed from the list by the user and waiting for Midgar/Turks; the page hides these.
+        "lifestreamHandoff": t.handoff,
         // Lifestream's own: seconds spent trying to download with no data at all.
         "lifestreamStalledSecs": t.stalled_secs,
         "seedIdleLimit": 0,
@@ -393,10 +395,14 @@ fn run(core: &CoreHandle, method: &str, args: &Value) -> Result<Value, String> {
         }
         "torrent-remove" => {
             let delete = args.get("delete-local-data").and_then(|d| d.as_bool()).unwrap_or(false);
+            // Sent by Lifestream's own page: the user, not Midgar/Turks, is removing it.
+            let by_user = args.get("lifestream-user").and_then(|d| d.as_bool()).unwrap_or(false);
             let s = core.snapshot();
             for t in select(&s.torrents, args) {
-                applog::info(format!("Remote control removed {}{}", t.info.name, if delete { " and its files" } else { "" }));
-                core.send(Cmd::Remove { hash: t.info.hash.clone(), delete_files: delete });
+                if !by_user {
+                    applog::info(format!("Remote control removed {}{}", t.info.name, if delete { " and its files" } else { "" }));
+                }
+                core.send(Cmd::Remove { hash: t.info.hash.clone(), delete_files: delete, by_user });
             }
             Ok(json!({}))
         }

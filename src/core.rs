@@ -33,7 +33,10 @@ pub enum Cmd {
     Resume(String),
     /// Start a queued torrent now, past the active-torrent limit.
     ForceStart(String),
-    Remove { hash: String, delete_files: bool },
+    /// `by_user`: from the Lifestream page or window (not Midgar/Turks). A
+    /// finished download removed by the user with its files kept is handed
+    /// off instead (see `HANDOFF_SECS`).
+    Remove { hash: String, delete_files: bool, by_user: bool },
     Recheck(String),
     Sequential(String, bool),
     SuperSeed(String, bool),
@@ -47,7 +50,8 @@ pub enum Cmd {
     AddTracker(String, String),
     WatchFiles(Option<String>),
     PauseAll,
-    /// Take every torrent off the list; their files stay where they are.
+    /// Take every torrent off the list: finished ones are handed off to
+    /// Midgar/Turks, unfinished ones keep their files.
     RemoveAllKeepFiles,
     ResumeAll,
     SetTurtle(bool),
@@ -85,6 +89,28 @@ pub struct TorrentView {
     /// works, so a queued, paused or VPN-held torrent stays at 0. Midgar and
     /// Turks use it to give up on a dead release and pick another.
     pub stalled_secs: i64,
+    /// Removed from the list by the user when finished: hidden, paused, and
+    /// reported as done seeding so Midgar/Turks file it and then delete it.
+    pub handoff: bool,
+}
+
+/// How long a handed-off download waits for Midgar or Turks to file and
+/// delete it. After that nobody is going to (say it was added by hand), so it
+/// leaves the list with its files kept, as a removal did before.
+pub const HANDOFF_SECS: u64 = 24 * 3600;
+
+/// `LIFESTREAM_HANDOFF_SECS` shortens the wait, for testing only.
+fn handoff_secs() -> u64 {
+    std::env::var("LIFESTREAM_HANDOFF_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(HANDOFF_SECS)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Every wanted byte is there.
+pub fn is_complete(i: &TorrentInfo) -> bool {
+    i.has_metadata && i.total_wanted > 0 && i.total_done >= i.total_wanted
 }
 
 /// Where traffic comes out on the internet, as seen by ipinfo.io.
@@ -406,6 +432,9 @@ struct Meta {
     /// matching folder once the name arrives.
     #[serde(default)]
     match_pending: bool,
+    /// When the user removed it, finished, for Midgar/Turks to file (unix secs).
+    #[serde(default)]
+    handoff_since: Option<u64>,
 }
 
 fn meta_path() -> PathBuf {
@@ -431,6 +460,14 @@ impl CoreHandle {
     }
     pub fn snapshot(&self) -> Snapshot {
         self.snap.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// What the user sees: without downloads they removed that are waiting
+    /// for Midgar/Turks to file them.
+    pub fn list_snapshot(&self) -> Snapshot {
+        let mut s = self.snapshot();
+        s.torrents.retain(|t| !t.handoff);
+        s
     }
 }
 
@@ -776,7 +813,7 @@ impl Core {
     fn remember(&mut self, hash: &str, category: &str, final_path: Option<String>) {
         self.meta.insert(
             hash.to_string(),
-            Meta { category: category.to_string(), final_path, seed_rule_done: false, stopped: false, match_pending: false },
+            Meta { category: category.to_string(), final_path, seed_rule_done: false, stopped: false, match_pending: false, handoff_since: None },
         );
         self.save_meta();
     }
@@ -941,7 +978,10 @@ impl Core {
                 }
                 self.set_stopped(&h, false);
             }
-            Cmd::Remove { hash, delete_files } => {
+            Cmd::Remove { hash, delete_files, by_user } => {
+                if by_user && !delete_files && self.hand_off(&hash) {
+                    return true;
+                }
                 if let Some(e) = self.engine() {
                     e.remove_torrent(&hash, delete_files);
                 }
@@ -1012,7 +1052,19 @@ impl Core {
             }
             Cmd::WatchFiles(h) => self.watch_files = h,
             Cmd::RemoveAllKeepFiles => {
-                let hashes: Vec<String> = self.engine().map(|e| e.torrents().into_iter().map(|t| t.hash).collect()).unwrap_or_default();
+                let all: Vec<TorrentInfo> = self.engine().map(|e| e.torrents()).unwrap_or_default();
+                let mut handed = 0;
+                let mut hashes = Vec::new();
+                for t in all {
+                    if self.meta.get(&t.hash).is_some_and(|m| m.handoff_since.is_some()) {
+                        continue; // already waiting
+                    }
+                    if is_complete(&t) && self.hand_off(&t.hash) {
+                        handed += 1;
+                    } else {
+                        hashes.push(t.hash);
+                    }
+                }
                 for h in &hashes {
                     if let Some(e) = self.engine() {
                         e.remove_torrent(h, false);
@@ -1022,7 +1074,7 @@ impl Core {
                     self.meta.remove(h);
                 }
                 self.save_meta();
-                applog::info(format!("Removed all {} torrents (files kept).", hashes.len()));
+                applog::info(format!("Removed all: {handed} finished handed to Midgar/Turks, {} removed with files kept.", hashes.len()));
             }
             Cmd::PauseAll => {
                 self.user_paused = true;
@@ -1343,6 +1395,46 @@ impl Core {
         }
     }
 
+    /// Take a finished download off the list without leaving its files behind:
+    /// pause it and report it as done seeding, so the app that grabbed it
+    /// (Midgar or Turks) files it, if it hasn't yet, and removes it with its
+    /// files. False if it isn't finished (then it's removed as asked).
+    fn hand_off(&mut self, hash: &str) -> bool {
+        let Some(info) = self.engine().and_then(|e| e.torrents().into_iter().find(|t| t.hash == hash)) else { return false };
+        if !is_complete(&info) {
+            return false;
+        }
+        if let Some(e) = self.engine() {
+            e.pause_torrent(hash);
+        }
+        let m = self.meta.entry(hash.to_string()).or_default();
+        m.handoff_since = Some(unix_now());
+        m.seed_rule_done = true;
+        self.save_meta();
+        applog::info(format!("Removed from the list: {} (finished; Midgar or Turks will file it and delete this copy)", info.name));
+        true
+    }
+
+    /// Handed-off downloads nobody took within `HANDOFF_SECS` leave the list, files kept.
+    fn expire_handoffs(&mut self) {
+        let now = unix_now();
+        let old: Vec<String> = self.meta.iter().filter(|(_, m)| m.handoff_since.is_some_and(|t| now.saturating_sub(t) > handoff_secs())).map(|(h, _)| h.clone()).collect();
+        if old.is_empty() {
+            return;
+        }
+        for h in &old {
+            let name = self.engine().and_then(|e| e.torrents().into_iter().find(|t| &t.hash == h)).map(|t| t.name).unwrap_or_default();
+            if let Some(e) = self.engine() {
+                e.remove_torrent(h, false);
+            }
+            self.meta.remove(h);
+            if !name.is_empty() {
+                applog::warn(format!("Neither Midgar nor Turks took {name} within a day; removed it, files kept"));
+            }
+        }
+        self.save_meta();
+    }
+
     fn seed_goal_met(&self, t: &TorrentInfo, ratio: f64) -> bool {
         goal_met(t.state, t.is_private, t.seeding_secs as i64, ratio, &self.settings)
     }
@@ -1379,8 +1471,9 @@ impl Core {
             } else {
                 None
             };
-            let met = self.seed_goal_met(&info, ratio);
             let m = self.meta.get(&info.hash);
+            let handoff = m.is_some_and(|m| m.handoff_since.is_some());
+            let met = handoff || self.seed_goal_met(&info, ratio);
             let category = m.map(|m| m.category.clone()).unwrap_or_default();
             // A stopped torrent that's running again (e.g. via the web UI) isn't stopped.
             let stopped = info.paused && m.map(|m| m.stopped).unwrap_or(false);
@@ -1391,10 +1484,18 @@ impl Core {
                 *mark = (now, info.total_done);
             }
             let stalled_secs = now.duration_since(mark.0).as_secs() as i64;
-            views.push(TorrentView { info, category, ratio, eta_secs: eta, seed_goal_met: met, stopped, stalled_secs });
+            views.push(TorrentView { info, category, ratio, eta_secs: eta, seed_goal_met: met, stopped, stalled_secs, handoff });
         }
         views.sort_by_key(|v| (v.info.queue_position < 0, v.info.queue_position, v.info.added_time));
         self.apply_seed_rules(&views);
+        // Handed-off downloads stay stopped (a restart resumes them), so Midgar sees them as done.
+        let resumed: Vec<String> = views.iter().filter(|v| v.handoff && !(v.info.paused && !v.info.auto_managed)).map(|v| v.info.hash.clone()).collect();
+        for h in &resumed {
+            if let Some(e) = self.engine() {
+                e.pause_torrent(h);
+            }
+        }
+        self.expire_handoffs();
 
         if let Ok(mut s) = self.snap.lock() {
             s.started = self.started;

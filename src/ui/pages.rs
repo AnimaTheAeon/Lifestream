@@ -693,7 +693,7 @@ impl App {
                             if ui.button("Cancel").clicked() {
                                 close = true;
                             }
-                            if ui.button("Remove all, keep files").clicked() {
+                            if ui.button("Remove all").on_hover_text("Finished downloads go to Midgar or Turks, which file them and delete the copies here. Unfinished ones are removed with their files kept.").clicked() {
                                 self.core.send(Cmd::RemoveAllKeepFiles);
                                 self.selected.clear();
                                 self.popup = None;
@@ -718,6 +718,8 @@ impl App {
                     ui.set_width(420.0);
                     ff::title(ui, if many { "Remove torrents?" } else { "Remove torrent?" }, 20.0, TEXT());
                     ui.add(egui::Label::new(RichText::new(&name).color(TEXT_DIM())).wrap());
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new("Finished downloads go to Midgar or Turks: they put them in your library, then delete this copy.").color(TEXT_DIM()).size(12.0)).wrap());
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Cancel").clicked() {
@@ -732,7 +734,7 @@ impl App {
                         }
                         if let Some(delete_files) = remove {
                             for hash in &hashes {
-                                self.core.send(Cmd::Remove { hash: hash.clone(), delete_files });
+                                self.core.send(Cmd::Remove { hash: hash.clone(), delete_files, by_user: true });
                                 self.selected.remove(hash);
                             }
                             close = true;

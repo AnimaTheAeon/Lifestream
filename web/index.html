@@ -387,7 +387,10 @@ body.dragging-row, body.dragging-row * { cursor: grabbing !important; user-selec
 .fplist button:hover, .fplist button:focus-visible { background: rgba(255, 255, 255, .12); outline: none; }
 .fplist .fpup { color: var(--dim); }
 .fplist .empty { padding: 10px 12px; color: var(--dim); }
-.fpacts { display: flex; gap: 8px; justify-content: flex-end; }
+.fpacts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.fpcard.ask { width: min(560px, calc(100vw - 32px)); }
+.asktext { margin: 0; color: var(--dim); overflow-wrap: anywhere; }
+.asktext:first-of-type { color: inherit; font-weight: 700; }
 .fpacts .fpnote { margin-right: auto; align-self: center; font-size: 13px; color: var(--dim); }
 .folder-line { display: flex; gap: 8px; }
 .folder-line input { flex: 1; min-width: 0; }
@@ -847,7 +850,7 @@ try { const v = sessionStorage.getItem('ls-updated'); if (v) { sessionStorage.re
 // reload on Settings) is dropped rather than reopened.
 if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 let state = null, torrents = [], page = 'torrents';
-const FIELDS = ['id','hashString','name','status','percentDone','totalSize','leftUntilDone','rateDownload','rateUpload','eta','uploadRatio','labels','errorString','downloadDir','peersConnected','isPrivate','queuePosition'];
+const FIELDS = ['id','hashString','name','status','percentDone','totalSize','leftUntilDone','rateDownload','rateUpload','eta','uploadRatio','labels','errorString','downloadDir','peersConnected','isPrivate','queuePosition','lifestreamHandoff'];
 
 // A theme picked while a refresh was on its way wins over that refresh's older copy.
 let themeSaves = 0, themeWanted = null;
@@ -865,7 +868,8 @@ async function refresh() {
     $('#setup').hidden = true; $('#app').hidden = false;
     applyTheme();
     if (window.splashDone) splashDone(themeShown);
-    torrents = (await rpc('torrent-get', { fields: FIELDS })).torrents;
+    // Ones the user removed that Midgar/Turks are still filing aren't on the list.
+    torrents = (await rpc('torrent-get', { fields: FIELDS })).torrents.filter((t) => !t.lifestreamHandoff);
     drawInfo();
     if (page === 'torrents') drawTorrents();
   } catch (e) {
@@ -1091,10 +1095,41 @@ async function moveDialog(t) {
   catch (e) { toast("Couldn't move: " + e.message, true); }
 }
 
+/** One box with the choices as buttons (in place of the browser's OK/Cancel pop-ups).
+    `choices`: [{ label, value, kind: 'primary' | 'danger' }]; Esc or a click outside = null,
+    Enter = the last choice. */
+function askChoice(title, text, choices) {
+  return new Promise((resolve) => {
+    const box = el('div', { class: 'fp', role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
+    const close = (val) => { box.classList.remove('on'); document.removeEventListener('keydown', onKey, true); setTimeout(() => box.remove(), 400); resolve(val); };
+    const btns = choices.map((c) => el('button', { class: 'btn' + (c.kind ? ' ' + c.kind : ''), onclick: () => close(c.value) }, c.label));
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); }
+      else if (e.key === 'Enter' && !(document.activeElement && btns.includes(document.activeElement))) { e.preventDefault(); close(choices[choices.length - 1].value); }
+    };
+    box.append(el('div', { class: 'win fpcard ask' },
+      el('h2', {}, title),
+      ...(text ? [].concat(text).map((t) => el('p', { class: 'asktext' }, t)) : []),
+      el('div', { class: 'fpacts' }, el('button', { class: 'btn', onclick: () => close(null) }, 'Cancel'), ...btns)));
+    box.addEventListener('pointerdown', (e) => { if (e.target === box) close(null); });
+    document.body.append(box);
+    document.addEventListener('keydown', onKey, true);
+    requestAnimationFrame(() => { box.classList.add('on'); btns[btns.length - 1].focus(); });
+  });
+}
+
+const isDone = (t) => t.totalSize > 0 && t.leftUntilDone === 0;
 async function removeDialog(t) {
-  if (!confirm(`Remove "${t.name}" from Lifestream?`)) return;
-  const del = confirm('Also delete its downloaded files?\n\nOK = delete files, Cancel = keep files');
-  try { await rpc('torrent-remove', { ids: [t.hashString], 'delete-local-data': del }); toast('Removed'); refresh(); } catch (e) { toast(e.message, true); }
+  // A finished download is handed to Midgar/Turks: they file it, then delete the copy here.
+  const done = isDone(t);
+  const choice = done
+    ? await askChoice('Remove torrent?', [t.name, "It's finished: Midgar or Turks will put it in your library, then delete this copy from the downloads folder."],
+        [{ label: 'Remove', value: 'keep', kind: 'primary' }])
+    : await askChoice('Remove torrent?', [t.name, "It isn't finished yet."],
+        [{ label: 'Remove, keep files', value: 'keep' }, { label: 'Remove and delete files', value: 'delete', kind: 'danger' }]);
+  if (!choice) return;
+  const del = choice === 'delete';
+  try { await rpc('torrent-remove', { ids: [t.hashString], 'delete-local-data': del, 'lifestream-user': true }); toast(done ? 'Removed. It will be filed and cleaned up.' : 'Removed'); refresh(); } catch (e) { toast(e.message, true); }
 }
 
 let filter = '';
@@ -1904,12 +1939,13 @@ function glassPill() {
 addEventListener('resize', glassPill);
 
 document.querySelectorAll('.mi').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
-// One question, files always kept: for clearing out the list after Midgar/Turks have filed everything.
+// One question: finished ones are handed to Midgar/Turks (filed, then deleted here), unfinished ones keep their files.
 async function removeAllKeepFiles() {
   const n = torrents.length;
   if (!n) { toast('The list is already empty.'); return; }
-  if (!confirm(`Remove all ${n} torrent${n === 1 ? '' : 's'} from Lifestream?\n\nTheir files stay where they are.`)) return;
-  try { await api('action', 'POST', { action: 'remove-all-keep' }); toast(`Removed ${n} torrent${n === 1 ? '' : 's'}. Files kept.`); setTimeout(refresh, 600); }
+  if (!await askChoice(`Remove all ${n} torrent${n === 1 ? '' : 's'}?`, 'Finished ones go to Midgar or Turks, which put them in your library and then delete the copies here. Unfinished ones are removed and their files kept.',
+    [{ label: 'Remove all', value: true, kind: 'primary' }])) return;
+  try { await api('action', 'POST', { action: 'remove-all-keep' }); toast(`Removed ${n} torrent${n === 1 ? '' : 's'}.`); setTimeout(refresh, 600); }
   catch (e) { toast(e.message, true); }
 }
 async function togglePauseAll() { await doAction(state && state.userPaused ? 'resume-all' : 'pause-all'); refresh(); }

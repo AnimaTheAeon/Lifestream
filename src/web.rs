@@ -236,7 +236,7 @@ fn state(core: &CoreHandle, setup_only: bool) -> Value {
         "uptimeSecs": s.started.elapsed().as_secs(),
         "dlRate": s.dl_rate,
         "ulRate": s.ul_rate,
-        "torrentCount": s.torrents.len(),
+        "torrentCount": s.torrents.iter().filter(|t| !t.handoff).count(),
         "userPaused": s.user_paused,
         "theme": match settings.theme.as_str() { "green" => "green", "blades" => "blades", "glass" => "glass", "mc360" => "mc360", _ => "ff" },
         "advanced": settings.advanced_mode,

@@ -95,7 +95,7 @@ impl Tray {
         }));
 
         MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-            let snap = core.snapshot();
+            let snap = core.list_snapshot();
             if e.id == ids.pause {
                 core.send(if snap.user_paused { Cmd::ResumeAll } else { Cmd::PauseAll });
             } else if e.id == ids.turtle {
