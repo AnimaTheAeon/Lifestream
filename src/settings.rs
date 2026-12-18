@@ -159,6 +159,9 @@ pub struct Settings {
     // Seeding
     pub ratio_limit: f32,
     pub seed_hours: f32,
+    /// Delete finished downloads in the main download folder that Midgar and
+    /// Turks never took, this many hours after they finished. 0 = never.
+    pub unclaimed_hours: f32,
     pub seed_action: SeedAction,
     pub seeder_display: SeederDisplay,
     pub health_bar: bool,
@@ -250,6 +253,7 @@ impl Default for Settings {
             blocklist_last_update: 0,
             ratio_limit: 2.0,
             seed_hours: 0.0,
+            unclaimed_hours: 0.0,
             seed_action: SeedAction::Pause,
             seeder_display: SeederDisplay::Both,
             health_bar: true,

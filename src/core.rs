@@ -108,6 +108,16 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// A finished download that sat in the main download folder for `hours`
+/// without Midgar or Turks taking it (they take it by removing it).
+pub fn unclaimed_due(i: &TorrentInfo, handoff: bool, hours: f32, download_dir: &str, now_unix: i64) -> bool {
+    if hours <= 0.0 || handoff || i.moving || !is_complete(i) || i.completed_time <= 0 {
+        return false;
+    }
+    let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+    same(&i.save_path, download_dir) && now_unix - i.completed_time > (hours * 3600.0) as i64
+}
+
 /// Every wanted byte is there.
 pub fn is_complete(i: &TorrentInfo) -> bool {
     i.has_metadata && i.total_wanted > 0 && i.total_done >= i.total_wanted
@@ -1424,13 +1434,45 @@ impl Core {
         }
         for h in &old {
             let name = self.engine().and_then(|e| e.torrents().into_iter().find(|t| &t.hash == h)).map(|t| t.name).unwrap_or_default();
+            let delete = self.settings.unclaimed_hours > 0.0;
             if let Some(e) = self.engine() {
-                e.remove_torrent(h, false);
+                e.remove_torrent(h, delete);
             }
             self.meta.remove(h);
             if !name.is_empty() {
-                applog::warn(format!("Neither Midgar nor Turks took {name} within a day; removed it, files kept"));
+                applog::warn(format!("Neither Midgar nor Turks took {name} within a day; removed it, files {}", if delete { "deleted" } else { "kept" }));
             }
+        }
+        self.save_meta();
+    }
+
+    /// With "Delete unclaimed after" on, a finished download that nobody took
+    /// leaves the list with its files, so nothing piles up in the download folder.
+    fn sweep_unclaimed(&mut self) {
+        let hours = self.settings.unclaimed_hours;
+        if hours <= 0.0 {
+            return;
+        }
+        let dir = self.settings.download_dir.clone();
+        let now = unix_now() as i64;
+        let due: Vec<(String, String)> = match self.engine() {
+            Some(e) => e
+                .torrents()
+                .into_iter()
+                .filter(|t| unclaimed_due(t, self.meta.get(&t.hash).is_some_and(|m| m.handoff_since.is_some()), hours, &dir, now))
+                .map(|t| (t.hash, t.name))
+                .collect(),
+            None => return,
+        };
+        if due.is_empty() {
+            return;
+        }
+        for (h, name) in &due {
+            if let Some(e) = self.engine() {
+                e.remove_torrent(h, true);
+            }
+            self.meta.remove(h);
+            applog::warn(format!("Neither Midgar nor Turks took {name} within {hours} h of finishing; removed it and deleted its files"));
         }
         self.save_meta();
     }
@@ -1496,6 +1538,7 @@ impl Core {
             }
         }
         self.expire_handoffs();
+        self.sweep_unclaimed();
 
         if let Ok(mut s) = self.snap.lock() {
             s.started = self.started;
@@ -1710,5 +1753,27 @@ pub fn human_eta(secs: i64) -> String {
         format!("{}h {}m", secs / 3600, (secs / 60) % 60)
     } else {
         format!("{}d {}h", secs / 86400, (secs / 3600) % 24)
+    }
+}
+
+#[cfg(test)]
+mod unclaimed_tests {
+    use super::{unclaimed_due, TorrentInfo};
+    fn done(dir: &str, finished: i64) -> TorrentInfo {
+        TorrentInfo { has_metadata: true, total_wanted: 100, total_done: 100, save_path: dir.into(), completed_time: finished, ..Default::default() }
+    }
+    #[test]
+    fn only_finished_unclaimed_downloads_in_the_main_folder_are_due() {
+        let now = 1_000_000;
+        let old = done("/volume1/data/torrents", now - 25 * 3600);
+        assert!(unclaimed_due(&old, false, 24.0, "/volume1/data/torrents/", now));
+        assert!(!unclaimed_due(&old, false, 0.0, "/volume1/data/torrents", now), "off by default");
+        assert!(!unclaimed_due(&old, true, 24.0, "/volume1/data/torrents", now), "hand-offs have their own timer");
+        assert!(!unclaimed_due(&done("/volume1/data/torrents", now - 3600), false, 24.0, "/volume1/data/torrents", now), "too recent");
+        assert!(!unclaimed_due(&done("/volume1/ISOs", now - 99 * 3600), false, 24.0, "/volume1/data/torrents", now), "other folder");
+        let mut part = old.clone();
+        part.total_done = 50;
+        assert!(!unclaimed_due(&part, false, 24.0, "/volume1/data/torrents", now), "unfinished");
+        assert!(!unclaimed_due(&done("/volume1/data/torrents", 0), false, 24.0, "/volume1/data/torrents", now), "no finish time");
     }
 }

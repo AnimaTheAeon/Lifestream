@@ -295,6 +295,7 @@ fn settings_json(s: &Settings) -> Value {
         "blocklist_url": s.blocklist_url,
         "ratio_limit": s.ratio_limit,
         "seed_hours": s.seed_hours,
+        "unclaimed_hours": s.unclaimed_hours,
         "seed_action": match s.seed_action {
             crate::settings::SeedAction::Pause => "pause",
             crate::settings::SeedAction::Remove => "remove",
@@ -413,6 +414,9 @@ fn apply_settings(b: &Value) -> Result<Settings, String> {
     }
     if let Some(v) = float_of("seed_hours") {
         s.seed_hours = v.clamp(0.0, 100_000.0) as f32;
+    }
+    if let Some(v) = float_of("unclaimed_hours") {
+        s.unclaimed_hours = v.clamp(0.0, 100_000.0) as f32;
     }
     if let Some(v) = str_of("seed_action") {
         s.seed_action = match v.as_str() {

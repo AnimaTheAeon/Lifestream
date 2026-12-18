@@ -1356,6 +1356,7 @@ async function drawSettings() {
       el('h2', {}, 'SEEDING'),
       field('ratio_limit', 'STOP AT RATIO', num('ratio_limit', { step: '0.1' }), '0 = no limit'),
       adv(field('seed_hours', 'OR AFTER HOURS', num('seed_hours', { step: '0.5' }), '0 = no limit')),
+      adv(field('unclaimed_hours', 'DELETE UNCLAIMED AFTER HOURS', num('unclaimed_hours', { step: '1' }), 'Finished downloads in the main download folder that Midgar and Turks never took are deleted with their files. 0 = never.')),
       field('seed_action', 'THEN', seedSel),
       adv(el('h2', {}, 'PRIVACY'),
         field('encryption', 'ENCRYPTION', encSel),

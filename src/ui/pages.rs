@@ -1586,6 +1586,9 @@ impl App {
                 row(ui, "Or after seeding for", "Whichever comes first. 0 = no time limit.", |ui| {
                     changed |= ui.add(egui::DragValue::new(&mut s.seed_hours).range(0.0..=10000.0).suffix(" h")).changed()
                 });
+                row(ui, "Delete unclaimed after", "Finished downloads in the main download folder that Midgar and Turks never took are deleted with their files after this long. 0 = never.", |ui| {
+                    changed |= ui.add(egui::DragValue::new(&mut s.unclaimed_hours).range(0.0..=10000.0).suffix(" h")).changed()
+                });
                 row(ui, "Then", "What happens when a torrent reaches its goal.", |ui| {
                     let label = |a: SeedAction| match a {
                         SeedAction::Pause => "Pause the torrent",
