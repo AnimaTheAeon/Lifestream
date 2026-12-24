@@ -427,18 +427,10 @@ impl App {
             }
             ui.add_space(6.0);
             ui.vertical(|ui| {
-                // Line 1: name, status, size and the two buttons.
+                // Line 1: name, status, size and the two buttons. The right side is
+                // laid out first, so the name only gets what is left once the status,
+                // the PRIVATE tag, the size and both buttons have their real widths.
                 ui.horizontal(|ui| {
-                    let max_name = (ui.available_width() - 330.0).max(120.0);
-                    ui.scope(|ui| {
-                        ui.set_max_width(max_name);
-                        ui.add(egui::Label::new(RichText::new(&i.name).color(TEXT()).size(16.0).strong()).truncate()).on_hover_text(&i.name);
-                    });
-                    ui.add_space(6.0);
-                    ff::title(ui, status, 12.0, color);
-                    if i.is_private {
-                        ff::tag(ui, "PRIVATE", WARN()).on_hover_text("From a private tracker: it only talks to its own tracker.");
-                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let size = egui::vec2(84.0, 24.0);
                         egui::containers::menu::MenuButton::from_button(egui::Button::new("More").min_size(size)).ui(ui, |ui| self.torrent_menu(ui, t));
@@ -455,6 +447,39 @@ impl App {
                             self.core.send(cmd);
                         }
                         ui.label(dim(&human_bytes(i.total_wanted)));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let gap = ui.spacing().item_spacing.x;
+                            let width_of = |ui: &egui::Ui, text: &str, px: f32| ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(px), Color32::WHITE).size().x;
+                            let status_w = width_of(ui, status, 12.0) + 2.0;
+                            let tag_w = if i.is_private { width_of(ui, "PRIVATE", 11.0) + 16.0 + gap } else { 0.0 };
+                            let avail = ui.available_width();
+                            let roomy = avail - status_w - tag_w - gap * 2.0 - 6.0 >= 90.0;
+                            if roomy {
+                                ui.scope(|ui| {
+                                    ui.set_max_width(avail - status_w - tag_w - gap * 2.0 - 6.0);
+                                    ui.add(egui::Label::new(RichText::new(&i.name).color(TEXT()).size(16.0).strong()).truncate()).on_hover_text(&i.name);
+                                });
+                                ui.add_space(6.0);
+                                ff::title(ui, status, 12.0, color);
+                                if i.is_private {
+                                    ff::tag(ui, "PRIVATE", WARN()).on_hover_text("From a private tracker: it only talks to its own tracker.");
+                                }
+                            } else {
+                                // Too narrow for everything: keep a short piece of the name, then
+                                // squeeze the status into what is left so nothing overlaps the size.
+                                ui.scope(|ui| {
+                                    ui.set_max_width(60.0_f32.min((avail - gap).max(20.0)));
+                                    ui.add(egui::Label::new(RichText::new(&i.name).color(TEXT()).size(16.0).strong()).truncate()).on_hover_text(&i.name);
+                                });
+                                let left = (ui.available_width() - gap).max(0.0);
+                                if left > 24.0 {
+                                    ui.scope(|ui| {
+                                        ui.set_max_width(left);
+                                        ui.add(egui::Label::new(RichText::new(status).color(color).size(12.0)).truncate()).on_hover_text(status);
+                                    });
+                                }
+                            }
+                        });
                     });
                 });
                 // Line 2: progress, then speed / time left / seeders.
